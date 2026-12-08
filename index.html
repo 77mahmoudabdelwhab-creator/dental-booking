@@ -63,7 +63,7 @@ async function loadSlots() {
 
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-act]");
-  if (!b) return;
+  if (!b || busy) return;
   const {act, v} = b.dataset;
   error = "";
   if (act === "service") { sel.service = Number(v); loadSlots(); }
@@ -82,9 +82,11 @@ document.addEventListener("submit", async e => {
   if (!/^[4569]\d{7}$/.test(phone)) { error = ERRORS.BAD_PHONE; return render(); }
   if (!sel.agree) { error = "لازم توافق على حفظ بياناتك علشان نسجل الموعد."; return render(); }
   busy = true; error = ""; render();
+  // ننسخ الاختيار قبل الإرسال حتى تظهر في التأكيد نفس البيانات التي حُجزت
+  const picked = {day: sel.day, slot: sel.slot, service: service().name, doctor: doctor().name};
   try {
     const r = await rpc("book", {p_doctor: sel.doctor, p_service: sel.service, p_day: sel.day, p_slot: sel.slot, p_name: sel.name.trim(), p_phone: phone, p_note: sel.note});
-    done = {id: r.id, day: sel.day, slot: sel.slot, service: service().name, doctor: doctor().name};
+    done = {id: r.id, ...picked};
     busy = false; render(); scrollTo(0, 0);
   } catch (err) {
     busy = false; error = friendly(err);
