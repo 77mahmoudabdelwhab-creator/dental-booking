@@ -15,7 +15,7 @@
 <script src="common.js"></script>
 <script>
 "use strict";
-let info, sel = {service:null, doctor:null, day:null, slot:null, name:"", phone:"", note:""}, slots = null, error = "", done = null, busy = false, seq = 0;
+let info, sel = {service:null, doctor:null, day:null, slot:null, name:"", phone:"", note:"", agree:false}, slots = null, error = "", done = null, busy = false, seq = 0;
 const service = () => info.services.find(s => s.id === sel.service);
 const doctor = () => info.doctors.find(d => d.id === sel.doctor);
 
@@ -39,8 +39,8 @@ function render() {
   if (sel.slot) h += `<h2>4. بياناتك</h2><form id="form" class="card" novalidate>
     <label for="pname">اسم المريض</label><input id="pname" data-f="name" maxlength="60" autocomplete="name" value="${esc(sel.name)}">
     <label for="phone">رقم الموبايل (+965)</label><input id="phone" data-f="phone" inputmode="numeric" maxlength="9" dir="ltr" value="${esc(sel.phone)}">
-    <label for="note">ملاحظة (اختياري)</label><input id="note" data-f="note" maxlength="200" value="${esc(sel.note)}">
-    <p class="muted">نستخدم اسمك ورقمك لتنظيم الموعد والتواصل بخصوصه فقط.</p>
+    <label for="note">ملاحظة (اختياري، بدون معلومات طبية)</label><input id="note" data-f="note" maxlength="200" value="${esc(sel.note)}">
+    <label class="row" style="flex-wrap:nowrap;align-items:flex-start;font-weight:400"><input type="checkbox" id="agree" class="small" style="width:auto;margin-top:5px" ${sel.agree ? "checked" : ""}><span>أوافق على حفظ اسمي ورقمي وملاحظتي لدى خدمة سحابية خارج الكويت، لتنظيم الموعد والتواصل بخصوصه فقط. وإذا كان المريض قاصراً فأنا ولي أمره.</span></label>
     <button class="btn full" ${busy ? "disabled" : ""}>تأكيد الحجز</button></form>`;
   h += `<div class="err" role="alert">${esc(error)}</div>`;
   const strip = $(".chips"), x = strip ? strip.scrollLeft : 0;
@@ -70,15 +70,17 @@ document.addEventListener("click", e => {
   else if (act === "doctor") { sel.doctor = Number(v); loadSlots(); }
   else if (act === "day") { sel.day = v; loadSlots(); }
   else if (act === "slot") { sel.slot = v; render(); $("#form").scrollIntoView({behavior:"smooth"}); }
-  else if (act === "again") { done = null; sel.service = sel.doctor = sel.day = sel.slot = null; render(); }
+  else if (act === "again") { done = null; sel.service = sel.doctor = sel.day = sel.slot = null; sel.agree = false; render(); }
 });
 document.addEventListener("input", e => { if (e.target.dataset.f) sel[e.target.dataset.f] = e.target.value; });
+document.addEventListener("change", e => { if (e.target.id === "agree") sel.agree = e.target.checked; });
 document.addEventListener("submit", async e => {
   e.preventDefault();
   if (busy) return;
   const phone = digits(sel.phone);
   if (sel.name.trim().length < 2) { error = ERRORS.BAD_NAME; return render(); }
   if (!/^[4569]\d{7}$/.test(phone)) { error = ERRORS.BAD_PHONE; return render(); }
+  if (!sel.agree) { error = "لازم توافق على حفظ بياناتك علشان نسجل الموعد."; return render(); }
   busy = true; error = ""; render();
   try {
     const r = await rpc("book", {p_doctor: sel.doctor, p_service: sel.service, p_day: sel.day, p_slot: sel.slot, p_name: sel.name.trim(), p_phone: phone, p_note: sel.note});
