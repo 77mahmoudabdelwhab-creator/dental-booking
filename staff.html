@@ -19,6 +19,7 @@ const STATUS = {booked:"محجوز", arrived:"وصل", chair:"على الكرس�
 const SKEY = "clinic-session";
 let session = JSON.parse(sessionStorage.getItem(SKEY) || "null");
 let info, services = [], doctors = [], daysOff = [], appts = [], day, tab = "day", error = "", timer;
+let reminders = [], remindDay;
 
 function keep(s) {
   session = s && {access: s.access_token, refresh: s.refresh_token, expires: Date.now() + (s.expires_in - 60) * 1000};
@@ -56,6 +57,37 @@ async function loadDay() { appts = await api(`appointments?select=*&day=eq.${day
 function message(a) {
   const s = services.find(x => x.id === a.service_id), d = doctors.find(x => x.id === a.doctor_id);
   return `هلا ${a.patient_name}،\nتأكيد موعدك في ${info.settings.name}:\n${s ? s.name : ""} مع ${d ? d.name : ""}\n${fmtDay(a.day)} الساعة ${clock(a.slot.slice(0,5))}\nيرجى الحضور قبل الموعد بعشر دقائق.`;
+}
+
+// علامة "تم التذكير" محفوظة على جهاز الاستقبال فقط
+const RKEY = "clinic-reminded";
+const reminded = () => JSON.parse(localStorage.getItem(RKEY) || "[]");
+const remindKey = a => `${a.id}|${a.day}|${a.slot}`;
+function markReminded(k) { localStorage.setItem(RKEY, JSON.stringify([...new Set([...reminded(), k])].slice(-500))); }
+
+// يوم العمل القادم (الخميس يعرض السبت لأن الجمعة إجازة)
+async function loadRemind() {
+  remindDay = openDays(info).find(d => d > info.today);
+  const list = remindDay ? await api(`appointments?select=*&day=eq.${remindDay}&order=slot`) : [];
+  reminders = list.filter(a => a.status === "booked");
+}
+
+function reminder(a) {
+  const d = doctors.find(x => x.id === a.doctor_id);
+  return `هلا ${a.patient_name}،\nنذكرك بموعدك في ${info.settings.name} ${fmtDay(a.day)} الساعة ${clock(a.slot.slice(0,5))}${d ? " مع " + d.name : ""}.\nإذا ما تقدر تحضر، رد علينا عشان نغيّر الموعد.`;
+}
+
+function remindView() {
+  if (!remindDay) return `<div class="card center muted">لا يوجد يوم عمل قادم</div>`;
+  const done = reminded(), left = reminders.filter(a => !done.includes(remindKey(a))).length;
+  return `<p><b>تذكير ${fmtDay(remindDay)}</b> — باقي ${left} من ${reminders.length}</p>
+    ${reminders.map(a => { const sent = done.includes(remindKey(a)); return `<div class="card row between">
+      <b style="min-width:70px">${clock(a.slot.slice(0,5))}</b>
+      <div class="grow"><b>${esc(a.patient_name)}</b> ${sent ? `<span class="badge">تم التذكير</span>` : ""}
+        <div class="muted"><bdi dir="ltr">+965 ${esc(a.phone)}</bdi></div></div>
+      <a class="btn sm ${sent ? "ghost" : ""}" target="_blank" rel="noopener noreferrer" data-act="reminded" data-v="${esc(remindKey(a))}" href="https://wa.me/965${encodeURIComponent(a.phone)}?text=${encodeURIComponent(reminder(a))}">${sent ? "إرسال مرة أخرى" : "أرسل تذكير"}</a>
+    </div>`; }).join("") || `<div class="card center muted">لا توجد مواعيد تحتاج تذكير</div>`}
+    <p class="muted">الزر يفتح واتساب والرسالة جاهزة، واضغط إرسال من هناك.</p>`;
 }
 
 function dayView() {
@@ -112,8 +144,8 @@ function settingsView() {
 }
 
 function render() {
-  $("#tools").innerHTML = `<button class="btn sm ghost" data-act="tab" data-v="day">المواعيد</button><button class="btn sm ghost" data-act="tab" data-v="settings">الإعدادات</button><button class="btn sm ghost" data-act="logout">خروج</button>`;
-  $("#main").innerHTML = (error ? `<div class="err" role="alert">${esc(error)}</div>` : "") + (tab === "new" ? newView() : tab === "settings" ? settingsView() : dayView());
+  $("#tools").innerHTML = `<button class="btn sm ghost" data-act="tab" data-v="day">المواعيد</button><button class="btn sm ghost" data-act="tab" data-v="remind">التذكير</button><button class="btn sm ghost" data-act="tab" data-v="settings">الإعدادات</button><button class="btn sm ghost" data-act="logout">خروج</button>`;
+  $("#main").innerHTML = (error ? `<div class="err" role="alert">${esc(error)}</div>` : "") + (tab === "new" ? newView() : tab === "settings" ? settingsView() : tab === "remind" ? remindView() : dayView());
   if (tab === "new") fillSlots().catch(fail);
 }
 function fail(e) {
@@ -144,7 +176,8 @@ document.addEventListener("click", e => {
   if (!b) return;
   const {act, v} = b.dataset;
   if (act === "logout") return logout();
-  if (act === "tab") return run(async () => { tab = v; if (v === "day") await loadDay(); });
+  if (act === "tab") return run(async () => { tab = v; if (v === "day") await loadDay(); if (v === "remind") { await loadAll(); await loadRemind(); } });
+  if (act === "reminded") { markReminded(v); return setTimeout(render); }
   if (act === "shift") return run(async () => { day = addDays(day, Number(v)); await loadDay(); });
   if (act === "ramadan") return run(async () => { await api("settings?id=eq.1", {method:"PATCH", body:{ramadan: !info.settings.ramadan}}); await loadAll(); });
   if (act === "undayoff") return run(async () => { await api("days_off?day=eq." + encodeURIComponent(v), {method:"DELETE"}); await loadAll(); });
