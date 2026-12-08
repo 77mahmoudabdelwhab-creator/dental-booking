@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b5d66">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co">
+<title>حجز موعد أسنان</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="in"><h1 id="name">حجز موعد</h1><small id="addr"></small></div></header>
+<main id="main"><div class="card center">جارٍ التحميل…</div></main>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+"use strict";
+let info, sel = {service:null, doctor:null, day:null, slot:null, name:"", phone:"", note:""}, slots = null, error = "", done = null, busy = false, seq = 0;
+const service = () => info.services.find(s => s.id === sel.service);
+const doctor = () => info.doctors.find(d => d.id === sel.doctor);
+
+function render() {
+  if (done) {
+    $("#main").innerHTML = `<div class="card center"><h2>✓ تم تسجيل موعدك</h2><p>${esc(done.service)} — ${esc(done.doctor)}</p><p><b>${fmtDay(done.day)} · ${clock(done.slot)}</b></p><p class="muted">رقم الحجز ${done.id}. للتغيير أو الإلغاء تواصل مع العيادة${info.settings.phone ? ` على <bdi dir="ltr">${esc(info.settings.phone)}</bdi>` : ""}.</p><button class="btn full" data-act="again">حجز موعد آخر</button></div>`;
+    return;
+  }
+  if (!info.services.length || !info.doctors.length) {
+    $("#main").innerHTML = `<div class="card center">الحجز الإلكتروني غير مفعّل بعد. تواصل مع العيادة.</div>`;
+    return;
+  }
+  let h = `<h2>1. الخدمة</h2>` + info.services.map(s => `<button class="pick ${sel.service === s.id ? "on" : ""}" data-act="service" data-v="${s.id}"><b>${esc(s.name)}</b><span>${kd(s.price)}</span></button>`).join("");
+  if (sel.service) h += `<h2>2. الطبيب</h2>` + info.doctors.map(d => `<button class="pick ${sel.doctor === d.id ? "on" : ""}" data-act="doctor" data-v="${d.id}"><span><b>${esc(d.name)}</b><br><span class="muted">${esc(d.title)}</span></span></button>`).join("");
+  if (sel.service && sel.doctor) {
+    h += `<h2>3. الموعد</h2><div class="chips">${openDays(info).map(d => `<button class="chip ${sel.day === d ? "on" : ""}" data-act="day" data-v="${d}">${fmtDay(d, {weekday:"short", day:"numeric", month:"short"})}</button>`).join("")}</div>`;
+    if (sel.day) h += slots === null ? `<p class="muted">جارٍ تحميل الأوقات…</p>`
+      : slots.length ? `<div class="slots">${slots.map(t => `<button class="chip ${sel.slot === t ? "on" : ""}" data-act="slot" data-v="${t}">${clock(t)}</button>`).join("")}</div>`
+      : `<p class="muted">لا توجد أوقات متاحة في هذا اليوم.</p>`;
+  }
+  if (sel.slot) h += `<h2>4. بياناتك</h2><form id="form" class="card" novalidate>
+    <label for="pname">اسم المريض</label><input id="pname" data-f="name" maxlength="60" autocomplete="name" value="${esc(sel.name)}">
+    <label for="phone">رقم الموبايل (+965)</label><input id="phone" data-f="phone" inputmode="numeric" maxlength="9" dir="ltr" value="${esc(sel.phone)}">
+    <label for="note">ملاحظة (اختياري)</label><input id="note" data-f="note" maxlength="200" value="${esc(sel.note)}">
+    <p class="muted">نستخدم اسمك ورقمك لتنظيم الموعد والتواصل بخصوصه فقط.</p>
+    <button class="btn full" ${busy ? "disabled" : ""}>تأكيد الحجز</button></form>`;
+  h += `<div class="err" role="alert">${esc(error)}</div>`;
+  const strip = $(".chips"), x = strip ? strip.scrollLeft : 0;
+  $("#main").innerHTML = h;
+  if ($(".chips")) $(".chips").scrollLeft = x;
+}
+
+async function loadSlots() {
+  sel.slot = null; slots = null;
+  if (!(sel.service && sel.doctor && sel.day)) return render();
+  render();
+  const mine = ++seq;
+  try {
+    const r = await rpc("free_slots", {p_doctor: sel.doctor, p_service: sel.service, p_day: sel.day});
+    if (mine !== seq) return;
+    slots = r;
+  } catch (e) { if (mine !== seq) return; slots = []; error = friendly(e); }
+  render();
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const {act, v} = b.dataset;
+  error = "";
+  if (act === "service") { sel.service = Number(v); loadSlots(); }
+  else if (act === "doctor") { sel.doctor = Number(v); loadSlots(); }
+  else if (act === "day") { sel.day = v; loadSlots(); }
+  else if (act === "slot") { sel.slot = v; render(); $("#form").scrollIntoView({behavior:"smooth"}); }
+  else if (act === "again") { done = null; sel.service = sel.doctor = sel.day = sel.slot = null; render(); }
+});
+document.addEventListener("input", e => { if (e.target.dataset.f) sel[e.target.dataset.f] = e.target.value; });
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (busy) return;
+  const phone = digits(sel.phone);
+  if (sel.name.trim().length < 2) { error = ERRORS.BAD_NAME; return render(); }
+  if (!/^[4569]\d{7}$/.test(phone)) { error = ERRORS.BAD_PHONE; return render(); }
+  busy = true; error = ""; render();
+  try {
+    const r = await rpc("book", {p_doctor: sel.doctor, p_service: sel.service, p_day: sel.day, p_slot: sel.slot, p_name: sel.name.trim(), p_phone: phone, p_note: sel.note});
+    done = {id: r.id, day: sel.day, slot: sel.slot, service: service().name, doctor: doctor().name};
+    busy = false; render(); scrollTo(0, 0);
+  } catch (err) {
+    busy = false; error = friendly(err);
+    if (error === ERRORS.SLOT_TAKEN) await loadSlots(); else render();
+  }
+});
+
+(async () => {
+  if (!configured()) { $("#main").innerHTML = `<div class="card center">النظام لم يُربط بقاعدة البيانات بعد.</div>`; return; }
+  try {
+    info = await rpc("clinic_info");
+    $("#name").textContent = info.settings.name;
+    $("#addr").textContent = info.settings.address;
+    document.title = "حجز موعد — " + info.settings.name;
+    render();
+  } catch (e) { $("#main").innerHTML = `<div class="card center">${esc(friendly(e))}</div>`; }
+})();
+</script>
+</body>
+</html>
