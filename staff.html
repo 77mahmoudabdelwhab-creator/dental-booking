@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co">
+<title>لوحة الاستقبال</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="wide">
+<header><div class="in row between"><div><h1 id="name">لوحة الاستقبال</h1></div><div class="row" id="tools"></div></div></header>
+<main id="main"></main>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+"use strict";
+const STATUS = {booked:"محجوز", arrived:"وصل", chair:"على الكرسي", done:"انتهى", noshow:"لم يحضر", cancelled:"ملغي"};
+const SKEY = "clinic-session";
+let session = JSON.parse(sessionStorage.getItem(SKEY) || "null");
+let info, services = [], doctors = [], daysOff = [], appts = [], day, tab = "day", error = "", timer;
+
+function keep(s) {
+  session = s && {access: s.access_token, refresh: s.refresh_token, expires: Date.now() + (s.expires_in - 60) * 1000};
+  session ? sessionStorage.setItem(SKEY, JSON.stringify(session)) : sessionStorage.removeItem(SKEY);
+}
+async function token() {
+  if (Date.now() > session.expires) keep(await request("/auth/v1/token?grant_type=refresh_token", {method:"POST", body:{refresh_token: session.refresh}}));
+  return session.access;
+}
+const api = async (path, opts = {}) => request("/rest/v1/" + path, {...opts, token: await token()});
+
+function logout(msg) { keep(null); clearInterval(timer); error = msg || ""; loginView(); }
+
+function loginView() {
+  $("#tools").innerHTML = "";
+  $("#main").innerHTML = `<form id="login" class="card" style="max-width:380px;margin:30px auto" novalidate>
+    <label for="email">البريد الإلكتروني</label><input id="email" type="email" dir="ltr" autocomplete="username">
+    <label for="pass">كلمة السر</label><input id="pass" type="password" dir="ltr" autocomplete="current-password">
+    <div class="err" role="alert">${esc(error)}</div><button class="btn full">دخول</button></form>`;
+}
+
+async function loadAll() {
+  info = await rpc("clinic_info");
+  [services, doctors, daysOff] = await Promise.all([
+    api("services?select=*&order=id"), api("doctors?select=*&order=id"),
+    api(`days_off?select=day&day=gte.${info.today}&order=day`)
+  ]);
+  info.days_off = daysOff.map(d => d.day);
+  $("#name").textContent = info.settings.name;
+  day = day || info.today;
+  await loadDay();
+}
+async function loadDay() { appts = await api(`appointments?select=*&day=eq.${day}&order=slot`); }
+
+function message(a) {
+  const s = services.find(x => x.id === a.service_id), d = doctors.find(x => x.id === a.doctor_id);
+  return `هلا ${a.patient_name}،\nتأكيد موعدك في ${info.settings.name}:\n${s ? s.name : ""} مع ${d ? d.name : ""}\n${fmtDay(a.day)} الساعة ${clock(a.slot.slice(0,5))}\nيرجى الحضور قبل الموعد بعشر دقائق.`;
+}
+
+function dayView() {
+  const live = appts.filter(a => a.status !== "cancelled");
+  const name = (list, id) => esc((list.find(x => x.id === id) || {}).name);
+  return `<div class="row" style="margin-bottom:10px">
+      <button class="btn sm ghost" data-act="shift" data-v="-1">اليوم السابق</button>
+      <input type="date" id="day" class="small" value="${day}" aria-label="التاريخ">
+      <button class="btn sm ghost" data-act="shift" data-v="1">اليوم التالي</button>
+      <button class="btn sm" data-act="tab" data-v="new">+ حجز جديد</button></div>
+    <p><b>${fmtDay(day)}</b> — ${live.length} موعد</p>
+    ${appts.map(a => `<div class="card row between">
+      <b style="min-width:70px">${clock(a.slot.slice(0,5))}</b>
+      <div class="grow"><b>${esc(a.patient_name)}</b> ${a.source === "online" ? `<span class="badge">أونلاين</span>` : ""}
+        <div class="muted">${name(services, a.service_id)} · ${name(doctors, a.doctor_id)} · <bdi dir="ltr">+965 ${esc(a.phone)}</bdi></div>
+        ${a.note ? `<div class="muted">ملاحظة: ${esc(a.note)}</div>` : ""}</div>
+      <a class="btn sm ghost" target="_blank" rel="noopener noreferrer" href="https://wa.me/965${encodeURIComponent(a.phone)}?text=${encodeURIComponent(message(a))}">واتساب</a>
+      <select data-status="${a.id}" aria-label="الحالة">${Object.entries(STATUS).map(([k,v]) => `<option value="${k}" ${a.status === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+    </div>`).join("") || `<div class="card center muted">لا توجد مواعيد في هذا اليوم</div>`}`;
+}
+
+function newView() {
+  const opts = list => list.filter(x => x.active).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+  return `<form id="new" class="card" novalidate>
+    <label for="nsvc">الخدمة</label><select id="nsvc">${opts(services)}</select>
+    <label for="ndoc">الطبيب</label><select id="ndoc">${opts(doctors)}</select>
+    <label for="nday">اليوم</label><select id="nday">${openDays(info).map(d => `<option value="${d}" ${d === day ? "selected" : ""}>${fmtDay(d)}</option>`).join("")}</select>
+    <label for="nslot">الوقت</label><select id="nslot"></select>
+    <label for="nname">اسم المريض</label><input id="nname" maxlength="60">
+    <label for="nphone">رقم الموبايل (+965)</label><input id="nphone" inputmode="numeric" maxlength="9" dir="ltr">
+    <div class="err" role="alert"></div><button class="btn full">حفظ الموعد</button></form>`;
+}
+async function fillSlots() {
+  const box = $("#nslot");
+  if (!box || !$("#nsvc").value || !$("#ndoc").value) return;
+  const r = await rpc("free_slots", {p_doctor: Number($("#ndoc").value), p_service: Number($("#nsvc").value), p_day: $("#nday").value}, await token());
+  box.innerHTML = r.map(t => `<option value="${t}">${clock(t)}</option>`).join("") || `<option value="">لا توجد أوقات</option>`;
+}
+
+function settingsView() {
+  const s = info.settings;
+  return `<form id="clinic" class="card" novalidate><b>بيانات العيادة</b>
+      <label for="cname">اسم العيادة</label><input id="cname" value="${esc(s.name)}">
+      <label for="caddr">العنوان</label><input id="caddr" value="${esc(s.address)}">
+      <label for="cphone">هاتف العيادة</label><input id="cphone" dir="ltr" value="${esc(s.phone)}">
+      <button class="btn full">حفظ</button></form>
+    <div class="card row between"><span><b>دوام رمضان</b><br><span class="muted">11–3 و 9–12</span></span><button class="btn sm ${s.ramadan ? "" : "ghost"}" data-act="ramadan">${s.ramadan ? "مفعّل" : "متوقف"}</button></div>
+    <h2>الخدمات</h2>${services.map(x => `<form class="card row" data-service="${x.id}" novalidate><input class="grow" name="name" value="${esc(x.name)}" aria-label="الخدمة"><input class="small" name="price" size="6" inputmode="decimal" value="${x.price ?? ""}" aria-label="السعر" placeholder="السعر"><select name="minutes" aria-label="المدة">${[30,60,90].map(m => `<option value="${m}" ${x.minutes === m ? "selected" : ""}>${m} دقيقة</option>`).join("")}</select><label class="row"><input type="checkbox" name="active" class="small" ${x.active ? "checked" : ""}> ظاهرة</label><button class="btn sm">حفظ</button></form>`).join("")}
+    <form class="card row" data-service="" novalidate><input class="grow" name="name" placeholder="خدمة جديدة" aria-label="خدمة جديدة"><input class="small" name="price" size="6" inputmode="decimal" placeholder="السعر" aria-label="السعر"><button class="btn sm">إضافة</button></form>
+    <h2>الأطباء</h2>${doctors.map(x => `<form class="card row" data-doctor="${x.id}" novalidate><input class="grow" name="name" value="${esc(x.name)}" aria-label="اسم الطبيب"><input class="grow" name="title" value="${esc(x.title)}" aria-label="التخصص" placeholder="التخصص"><label class="row"><input type="checkbox" name="active" class="small" ${x.active ? "checked" : ""}> ظاهر</label><button class="btn sm">حفظ</button></form>`).join("")}
+    <form class="card row" data-doctor="" novalidate><input class="grow" name="name" placeholder="طبيب جديد" aria-label="اسم الطبيب"><input class="grow" name="title" placeholder="التخصص" aria-label="التخصص"><button class="btn sm">إضافة</button></form>
+    <h2>أيام الإجازة</h2><div class="card">${daysOff.map(d => `<div class="row between"><span>${fmtDay(d.day)}</span><button class="btn sm ghost" data-act="undayoff" data-v="${d.day}">إزالة</button></div>`).join("") || `<div class="muted">الجمعة إجازة أسبوعية. أضف أي إجازة أخرى.</div>`}
+      <form id="off" class="row" style="margin-top:8px" novalidate><input type="date" id="offday" class="small" min="${info.today}" aria-label="يوم الإجازة"><button class="btn sm">إضافة</button></form></div>`;
+}
+
+function render() {
+  $("#tools").innerHTML = `<button class="btn sm ghost" data-act="tab" data-v="day">المواعيد</button><button class="btn sm ghost" data-act="tab" data-v="settings">الإعدادات</button><button class="btn sm ghost" data-act="logout">خروج</button>`;
+  $("#main").innerHTML = (error ? `<div class="err" role="alert">${esc(error)}</div>` : "") + (tab === "new" ? newView() : tab === "settings" ? settingsView() : dayView());
+  if (tab === "new") fillSlots().catch(fail);
+}
+function fail(e) {
+  if (e.status === 401) return logout("انتهت الجلسة، ادخل مرة أخرى.");
+  error = friendly(e); render();
+}
+async function run(work) {
+  error = "";
+  try { await work(); render(); } catch (e) { fail(e); }
+}
+
+async function start() {
+  try {
+    // التأكد أن الحساب من موظفي العيادة وليس أي حساب مسجّل
+    if (await rpc("is_staff", {}, await token()) !== true) return logout("هذا الحساب غير مصرّح له.");
+    await loadAll();
+    render();
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      if (tab !== "day" || document.activeElement.matches("select,input")) return;
+      try { await loadDay(); error = ""; render(); } catch (e) { fail(e); }
+    }, 30000);
+  } catch (e) { logout(friendly(e)); }
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const {act, v} = b.dataset;
+  if (act === "logout") return logout();
+  if (act === "tab") return run(async () => { tab = v; if (v === "day") await loadDay(); });
+  if (act === "shift") return run(async () => { day = addDays(day, Number(v)); await loadDay(); });
+  if (act === "ramadan") return run(async () => { await api("settings?id=eq.1", {method:"PATCH", body:{ramadan: !info.settings.ramadan}}); await loadAll(); });
+  if (act === "undayoff") return run(async () => { await api("days_off?day=eq." + encodeURIComponent(v), {method:"DELETE"}); await loadAll(); });
+});
+document.addEventListener("change", e => {
+  if (e.target.id === "day" && e.target.value) return run(async () => { day = e.target.value; await loadDay(); });
+  if (["nsvc","ndoc","nday"].includes(e.target.id)) return fillSlots().catch(fail);
+  const id = e.target.dataset.status;
+  if (id) run(async () => {
+    try { await api("appointments?id=eq." + Number(id), {method:"PATCH", body:{status: e.target.value}}); }
+    finally { await loadDay(); }
+  });
+});
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === "login") {
+    try {
+      keep(await request("/auth/v1/token?grant_type=password", {method:"POST", body:{email: $("#email").value.trim(), password: $("#pass").value}}));
+      error = ""; return start();
+    } catch (err) { error = err.status === 400 ? "البريد أو كلمة السر غير صحيحة." : friendly(err); return loginView(); }
+  }
+  if (f.id === "new") {
+    const out = f.querySelector(".err");
+    if (!$("#nslot").value) return out.textContent = "اختر وقتاً متاحاً.";
+    try {
+      const chosen = $("#nday").value;
+      await rpc("book", {p_doctor: Number($("#ndoc").value), p_service: Number($("#nsvc").value), p_day: chosen, p_slot: $("#nslot").value, p_name: $("#nname").value, p_phone: digits($("#nphone").value)}, await token());
+      day = chosen; tab = "day"; return run(loadDay);
+    } catch (err) { if (err.status === 401) return fail(err); return out.textContent = friendly(err); }
+  }
+  if (f.id === "clinic") return run(async () => { await api("settings?id=eq.1", {method:"PATCH", body:{name: $("#cname").value.trim() || info.settings.name, address: $("#caddr").value.trim(), phone: $("#cphone").value.trim()}}); await loadAll(); });
+  if (f.id === "off") { const d = $("#offday").value; if (d) run(async () => { if (!info.days_off.includes(d)) await api("days_off", {method:"POST", body:{day: d}}); await loadAll(); }); return; }
+  const table = "service" in f.dataset ? "services" : "doctor" in f.dataset ? "doctors" : null;
+  if (!table) return;
+  const el = f.elements, id = f.dataset.service ?? f.dataset.doctor;
+  if (!el.namedItem("name").value.trim()) return;
+  const body = {name: el.namedItem("name").value.trim()};
+  if (table === "services") {
+    const p = digits(el.namedItem("price").value).replace("٫", ".");
+    body.price = p === "" || isNaN(Number(p)) ? null : Number(p);
+    if (el.namedItem("minutes")) body.minutes = Number(el.namedItem("minutes").value);
+  } else body.title = el.namedItem("title").value.trim();
+  if (el.namedItem("active")) body.active = el.namedItem("active").checked;
+  run(async () => { await api(id ? `${table}?id=eq.${Number(id)}` : table, {method: id ? "PATCH" : "POST", body}); await loadAll(); });
+});
+
+if (!configured()) $("#main").innerHTML = `<div class="card center">النظام لم يُربط بقاعدة البيانات بعد.</div>`;
+else if (session) start();
+else loginView();
+</script>
+</body>
+</html>
